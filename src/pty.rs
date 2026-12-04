@@ -4,7 +4,9 @@
 //! Pseudo-terminal helpers.
 
 use std::io::Error;
+use std::io::stdout;
 use std::mem::MaybeUninit;
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd as _;
 use std::os::fd::FromRawFd as _;
 use std::os::fd::OwnedFd;
@@ -14,6 +16,22 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 use libc::termios;
+use libc::winsize;
+
+
+/// Retrieve the window size of the terminal behind `fd`.
+fn window_size(fd: impl AsFd) -> Option<winsize> {
+  let mut size = winsize::default();
+
+  // SAFETY: `size` is backed by writable memory of the expected type
+  //         and `fd` is not closed for the duration of the call.
+  let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+  if rc != 0 {
+    return None;
+  }
+
+  Some(size)
+}
 
 
 /// Open a pseudo-terminal pair.
@@ -21,17 +39,22 @@ use libc::termios;
 /// The returned pair consists of the master and the slave side, in that
 /// order.
 pub fn open_pty() -> Result<(OwnedFd, OwnedFd)> {
+  let size = window_size(stdout());
   let mut master = 0;
   let mut slave = 0;
 
-  // SAFETY: Both descriptor out-params are valid pointers.
+  // SAFETY: Both descriptor out-params are valid pointers, and the
+  //         window size pointer is either NULL or points at a valid
+  //         `winsize`.
   let rc = unsafe {
     libc::openpty(
       &mut master,
       &mut slave,
       ptr::null_mut(),
       ptr::null(),
-      ptr::null(),
+      size
+        .as_ref()
+        .map_or(ptr::null(), |size| size as *const winsize),
     )
   };
   if rc != 0 {
