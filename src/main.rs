@@ -24,6 +24,7 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsString;
 use std::ffi::c_char;
+use std::ffi::c_int;
 use std::io::Error;
 use std::iter::once;
 use std::os::unix::ffi::OsStrExt as _;
@@ -86,6 +87,27 @@ impl Cmd {
 }
 
 
+/// Translate a `waitpid(2)` status into an exit code.
+fn exit_code(status: c_int) -> ExitCode {
+  if libc::WIFEXITED(status) {
+    let code = libc::WEXITSTATUS(status);
+    let code = u8::try_from(code).expect("an exit status fits into a byte");
+    ExitCode::from(code)
+  } else if libc::WIFSIGNALED(status) {
+    // The shell convention: report fatal signals as exit codes above
+    // 128.
+    const SIGNAL_EXIT_BASE: c_int = 128;
+    let signal = libc::WTERMSIG(status);
+    let code = SIGNAL_EXIT_BASE + signal;
+    let code = u8::try_from(code).expect("a signal number fits into a byte");
+    ExitCode::from(code)
+  } else {
+    // Without `WUNTRACED` we are never woken up for a stopped child.
+    ExitCode::FAILURE
+  }
+}
+
+
 /// Replace this process with `cmd`.
 fn exec(cmd: &Cmd) -> Result<ExitCode> {
   let program = cmd.program().to_string_lossy();
@@ -124,6 +146,9 @@ fn main() -> ExitCode {
 mod tests {
   use super::*;
 
+  use std::os::unix::process::ExitStatusExt as _;
+  use std::process::Command;
+
 
   /// Verify that arguments survive the conversion to C strings.
   #[test]
@@ -137,5 +162,27 @@ mod tests {
     assert_eq!(cmd.program(), c"echo");
     assert_eq!(cmd.argv.len(), 4);
     assert!(cmd.argv.last().unwrap().is_null());
+  }
+
+  /// Test that a regular exit status is passed through unchanged.
+  #[test]
+  fn exit_status_passthrough() {
+    let status = Command::new("sh").arg("-c").arg("exit 3").status().unwrap();
+
+    let code = exit_code(status.into_raw());
+    assert_eq!(code, ExitCode::from(3));
+  }
+
+  /// Check that a fatal signal is reported the way shells do.
+  #[test]
+  fn signaled_child_maps_to_signal_exit_code() {
+    let status = Command::new("sh")
+      .arg("-c")
+      .arg("kill -TERM $$")
+      .status()
+      .unwrap();
+
+    let code = exit_code(status.into_raw());
+    assert_eq!(code, ExitCode::from(143));
   }
 }
