@@ -29,6 +29,7 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::Error;
 use std::io::ErrorKind;
+use std::io::IsTerminal as _;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::io::stdout;
@@ -252,13 +253,20 @@ fn run_with_pty(cmd: &Cmd) -> Result<ExitCode> {
 }
 
 
-/// Run the command described by `args`, replacing this process on the
-/// way.
+/// Run the command described by `args`, using a pseudo-terminal if and
+/// only if our standard output is a terminal.
 fn run(args: &[OsString]) -> Result<ExitCode> {
   ensure!(!args.is_empty(), "Usage: {PROGRAM} <command> [args...]");
 
   let cmd = Cmd::new(args)?;
-  exec(&cmd)
+
+  if stdout().is_terminal() {
+    run_with_pty(&cmd)
+  } else {
+    // No terminal in front of us: connect the command to our standard
+    // output directly and get out of the way.
+    exec(&cmd)
+  }
 }
 
 fn main() -> ExitCode {
