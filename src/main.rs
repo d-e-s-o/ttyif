@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::io::Error;
+use std::io::ErrorKind;
 use std::iter::once;
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
@@ -34,6 +35,8 @@ use std::ptr;
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
+
+use libc::pid_t;
 
 
 /// The program name, sourced from the package manifest.
@@ -105,6 +108,30 @@ fn exit_code(status: c_int) -> ExitCode {
     // Without `WUNTRACED` we are never woken up for a stopped child.
     ExitCode::FAILURE
   }
+}
+
+
+/// Wait for the child with PID `pid` to finish.
+fn wait(pid: pid_t) -> Result<ExitCode> {
+  let mut status = 0;
+
+  loop {
+    // SAFETY: `status` is writable memory and `pid` identifies our
+    //         own child.
+    let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+    if rc != pid {
+      let error = Error::last_os_error();
+      if error.kind() == ErrorKind::Interrupted {
+        continue;
+      }
+
+      return Err(error).with_context(|| format!("failed to wait for child process with PID {pid}"));
+    }
+
+    break;
+  }
+
+  Ok(exit_code(status))
 }
 
 
@@ -184,5 +211,16 @@ mod tests {
 
     let code = exit_code(status.into_raw());
     assert_eq!(code, ExitCode::from(143));
+  }
+
+  /// Ensure that `wait()` reports the child's exit status.
+  #[test]
+  fn wait_reports_child_exit_status() {
+    #[expect(clippy::zombie_processes)]
+    let child = Command::new("true").spawn().unwrap();
+    let pid = child.id() as pid_t;
+
+    let code = wait(pid).unwrap();
+    assert_eq!(code, ExitCode::SUCCESS);
   }
 }
