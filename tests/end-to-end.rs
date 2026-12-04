@@ -25,8 +25,20 @@ const BIN: &str = env!("CARGO_BIN_EXE_ttyif");
 /// Run `ttyif` with its standard output attached to a pseudo-terminal
 /// and return everything the master side yielded along with the exit
 /// status.
-fn on_pty(args: &[&str]) -> (Vec<u8>, ExitStatus) {
+fn on_pty(args: &[&str], rows: u16, cols: u16) -> (Vec<u8>, ExitStatus) {
   let (master, slave) = open_pty().unwrap();
+
+  let size = winsize {
+    ws_row: rows,
+    ws_col: cols,
+    ws_xpixel: 0,
+    ws_ypixel: 0,
+  };
+  // SAFETY: `size` is readable memory of the expected type and the
+  //         descriptor is valid for the duration of the call.
+  let rc = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+  assert_eq!(rc, 0);
+
   let () = set_raw(&slave).unwrap();
 
   // NB: Handing the slave to the child is what eventually lets the
@@ -61,7 +73,7 @@ fn on_pty(args: &[&str]) -> (Vec<u8>, ExitStatus) {
 /// output as a terminal.
 #[test]
 fn child_sees_terminal_when_output_is_terminal() {
-  let (out, status) = on_pty(&["sh", "-c", "test -t 1 && echo terminal"]);
+  let (out, status) = on_pty(&["sh", "-c", "test -t 1 && echo terminal"], 24, 80);
   assert!(status.success());
   assert_eq!(out, b"terminal\n");
 }
@@ -70,22 +82,31 @@ fn child_sees_terminal_when_output_is_terminal() {
 /// unmodified.
 #[test]
 fn escape_sequences_are_relayed_verbatim() {
-  let (out, status) = on_pty(&["sh", "-c", "printf '\\033[31mred\\n'"]);
+  let (out, status) = on_pty(&["sh", "-c", "printf '\\033[31mred\\n'"], 24, 80);
   assert!(status.success());
   assert_eq!(out, b"\x1b[31mred\n");
+}
+
+/// Verify that the terminal's window size is carried over to the
+/// child's pseudo-terminal.
+#[test]
+fn window_size_is_forwarded_to_child() {
+  let (out, status) = on_pty(&["sh", "-c", "stty size <&1"], 42, 133);
+  assert!(status.success());
+  assert_eq!(out, b"42 133\n");
 }
 
 /// Ensure that the exit status of the child is propagated.
 #[test]
 fn exit_status_is_propagated() {
-  let (_out, status) = on_pty(&["sh", "-c", "exit 3"]);
+  let (_out, status) = on_pty(&["sh", "-c", "exit 3"], 24, 80);
   assert_eq!(status.code(), Some(3));
 }
 
 /// Verify that a child killed by a signal is reported like shells do.
 #[test]
 fn signal_exit_code_is_shell_style() {
-  let (_out, status) = on_pty(&["sh", "-c", "kill -TERM $$"]);
+  let (_out, status) = on_pty(&["sh", "-c", "kill -TERM $$"], 24, 80);
   assert_eq!(status.code(), Some(143));
 }
 
