@@ -32,6 +32,8 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::io::stdout;
 use std::iter::once;
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd as _;
 use std::os::fd::FromRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
@@ -44,6 +46,7 @@ use anyhow::ensure;
 
 use libc::EIO;
 use libc::pid_t;
+use libc::termios;
 
 
 /// The program name, sourced from the package manifest.
@@ -128,6 +131,38 @@ fn open_pty() -> Result<(OwnedFd, OwnedFd)> {
   let slave = unsafe { OwnedFd::from_raw_fd(slave) };
 
   Ok((master, slave))
+}
+
+
+/// Put the terminal behind `fd` into raw mode.
+///
+/// We relay bytes verbatim, so the line discipline's post-processing
+/// must go: otherwise the slave would, for instance, rewrite `\n` into
+/// `\r\n` on its way to the master.
+fn set_raw(fd: &OwnedFd) -> Result<()> {
+  let mut term = MaybeUninit::<termios>::uninit();
+
+  // SAFETY: `fd` is a valid descriptor and `term` points at writable
+  //         memory of the expected type.
+  let rc = unsafe { libc::tcgetattr(fd.as_raw_fd(), term.as_mut_ptr()) };
+  if rc != 0 {
+    return Err(Error::last_os_error()).context("failed to retrieve terminal attributes");
+  }
+
+  // SAFETY: `tcgetattr` filled the structure completely on success.
+  let mut term = unsafe { term.assume_init() };
+
+  // SAFETY: `term` is a valid `termios` object.
+  let () = unsafe { libc::cfmakeraw(&mut term) };
+
+  // SAFETY: `term` holds valid attributes and `fd` is a valid
+  //         descriptor.
+  let rc = unsafe { libc::tcsetattr(fd.as_raw_fd(), libc::TCSANOW, &term) };
+  if rc != 0 {
+    return Err(Error::last_os_error()).context("failed to set terminal attributes");
+  }
+
+  Ok(())
 }
 
 
@@ -249,6 +284,8 @@ mod tests {
   use std::os::unix::process::ExitStatusExt as _;
   use std::process::Command;
 
+  use libc::OPOST;
+
 
   /// Verify that arguments survive the conversion to C strings.
   #[test]
@@ -306,5 +343,23 @@ mod tests {
     let () = drop(writer);
 
     assert!(relay(OwnedFd::from(reader)).is_ok());
+  }
+
+  /// Ensure that `set_raw()` disables output post-processing.
+  #[test]
+  fn raw_mode_disables_post_processing() {
+    let (_master, slave) = open_pty().unwrap();
+    let () = set_raw(&slave).unwrap();
+
+    let mut term = MaybeUninit::<termios>::uninit();
+
+    // SAFETY: The descriptor is valid and `term` points at writable
+    //         memory.
+    let rc = unsafe { libc::tcgetattr(slave.as_raw_fd(), term.as_mut_ptr()) };
+    assert_eq!(rc, 0);
+
+    // SAFETY: `tcgetattr` filled the structure completely on success.
+    let term = unsafe { term.assume_init() };
+    assert_eq!(term.c_oflag & OPOST, 0);
   }
 }
