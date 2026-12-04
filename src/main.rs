@@ -32,6 +32,7 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::io::stdout;
 use std::iter::once;
+use std::os::fd::FromRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
@@ -95,6 +96,38 @@ impl Cmd {
 
     Err(Error::last_os_error().into())
   }
+}
+
+
+/// Open a pseudo-terminal pair.
+///
+/// The returned pair consists of the master and the slave side, in that
+/// order.
+fn open_pty() -> Result<(OwnedFd, OwnedFd)> {
+  let mut master = 0;
+  let mut slave = 0;
+
+  // SAFETY: Both descriptor out-params are valid pointers.
+  let rc = unsafe {
+    libc::openpty(
+      &mut master,
+      &mut slave,
+      ptr::null_mut(),
+      ptr::null(),
+      ptr::null(),
+    )
+  };
+  if rc != 0 {
+    return Err(Error::last_os_error()).context("failed to open pseudo-terminal");
+  }
+
+  // SAFETY: The descriptor was just created and is not owned by anyone
+  //         else.
+  let master = unsafe { OwnedFd::from_raw_fd(master) };
+  // SAFETY: Same as for the master descriptor.
+  let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+
+  Ok((master, slave))
 }
 
 
