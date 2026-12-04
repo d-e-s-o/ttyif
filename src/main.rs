@@ -290,6 +290,32 @@ fn exec(cmd: &Cmd) -> Result<ExitCode> {
 }
 
 
+/// Run `cmd` on a freshly allocated pseudo-terminal, relaying its
+/// output to our standard output.
+fn run_with_pty(cmd: &Cmd) -> Result<ExitCode> {
+  let (master, slave) = open_pty()?;
+  let () = set_raw(&slave)?;
+
+  // SAFETY: We are single-threaded up to this point, so forking is
+  //         well-defined, and the child only performs `exec`-adjacent
+  //         calls before replacing itself.
+  let pid = unsafe { libc::fork() };
+
+  match pid {
+    -1 => Err(Error::last_os_error()).context("failed to fork child process"),
+    0 => child(master, slave, cmd),
+    pid => {
+      // NB: Dropping the slave here is what allows the relay to see
+      //     end-of-file once the child exits.
+      let () = drop(slave);
+      let () = relay(master)?;
+
+      wait(pid)
+    },
+  }
+}
+
+
 /// Run the command described by `args`, replacing this process on the
 /// way.
 fn run(args: &[OsString]) -> Result<ExitCode> {
