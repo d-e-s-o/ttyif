@@ -25,6 +25,7 @@ use std::ffi::CString;
 use std::ffi::OsString;
 use std::ffi::c_char;
 use std::ffi::c_int;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::Error;
 use std::io::ErrorKind;
@@ -45,6 +46,7 @@ use anyhow::Result;
 use anyhow::ensure;
 
 use libc::EIO;
+use libc::STDOUT_FILENO;
 use libc::pid_t;
 use libc::termios;
 
@@ -53,6 +55,9 @@ use libc::termios;
 const PROGRAM: &str = env!("CARGO_PKG_NAME");
 /// The number of bytes read from the pseudo-terminal at a time.
 const READ_SIZE: usize = 8 * 1024;
+/// The exit code conventionally used by shells when a command cannot be
+/// executed.
+const EXIT_CANNOT_EXECUTE: u8 = 127;
 
 
 /// A command prepared for `exec(3)`.
@@ -163,6 +168,38 @@ fn set_raw(fd: &OwnedFd) -> Result<()> {
   }
 
   Ok(())
+}
+
+
+/// Report a fatal error in the forked child and leave.
+fn die(msg: &str, error: impl Display) -> ! {
+  eprintln!("{PROGRAM}: {msg}: {error}");
+
+  // SAFETY: `_exit` terminates without running cleanup handlers, which
+  //         is what we want in a child that shares its parent's state.
+  unsafe { libc::_exit(i32::from(EXIT_CANNOT_EXECUTE)) }
+}
+
+
+/// Run in the forked child: attach the slave to standard output and
+/// execute the command.
+fn child(master: OwnedFd, slave: OwnedFd, cmd: &Cmd) -> ! {
+  // SAFETY: `slave` is a valid descriptor; duplicating it onto standard
+  //         output is fine even if both referred to the same descriptor.
+  let rc = unsafe { libc::dup2(slave.as_raw_fd(), STDOUT_FILENO) };
+  if rc != STDOUT_FILENO {
+    let error = Error::last_os_error();
+    die("failed to duplicate slave side onto standard output", error);
+  }
+
+  // NB: The slave must go, or reading the master in our parent would
+  //     never terminate; we have no further use for the master either.
+  let () = drop(slave);
+  let () = drop(master);
+
+  let Err(error) = cmd.exec();
+  let program = cmd.program().to_string_lossy();
+  die(&format!("failed to execute `{program}`"), error)
 }
 
 
