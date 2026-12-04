@@ -25,9 +25,14 @@ use std::ffi::CString;
 use std::ffi::OsString;
 use std::ffi::c_char;
 use std::ffi::c_int;
+use std::fs::File;
 use std::io::Error;
 use std::io::ErrorKind;
+use std::io::Read as _;
+use std::io::Write as _;
+use std::io::stdout;
 use std::iter::once;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
 use std::ptr;
@@ -36,11 +41,14 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
 
+use libc::EIO;
 use libc::pid_t;
 
 
 /// The program name, sourced from the package manifest.
 const PROGRAM: &str = env!("CARGO_PKG_NAME");
+/// The number of bytes read from the pseudo-terminal at a time.
+const READ_SIZE: usize = 8 * 1024;
 
 
 /// A command prepared for `exec(3)`.
@@ -87,6 +95,37 @@ impl Cmd {
 
     Err(Error::last_os_error().into())
   }
+}
+
+
+/// Copy everything the master side yields to our standard output.
+fn relay(master: OwnedFd) -> Result<()> {
+  let mut master = File::from(master);
+  let mut out = stdout().lock();
+  let mut buf = [0_u8; READ_SIZE];
+
+  loop {
+    match master.read(&mut buf) {
+      Ok(0) => break,
+      Ok(n) => {
+        let data = buf.get(..n).expect("a read never exceeds the buffer");
+        let () = out
+          .write_all(data)
+          .context("failed to write to standard output")?;
+        // Flush eagerly: prompts and progress bars rely on partial
+        // lines making it out right away.
+        let () = out.flush().context("failed to flush standard output")?;
+      },
+      // On Linux reading the master fails with `EIO` once the last
+      // reference to the slave is closed, which is our cue that the
+      // child is done.
+      Err(error) if error.raw_os_error() == Some(EIO) => break,
+      Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+      Err(error) => return Err(error).context("failed to read from pseudo-terminal"),
+    }
+  }
+
+  Ok(())
 }
 
 
@@ -173,6 +212,7 @@ fn main() -> ExitCode {
 mod tests {
   use super::*;
 
+  use std::io::pipe;
   use std::os::unix::process::ExitStatusExt as _;
   use std::process::Command;
 
@@ -222,5 +262,16 @@ mod tests {
 
     let code = wait(pid).unwrap();
     assert_eq!(code, ExitCode::SUCCESS);
+  }
+
+  /// Ensure that `relay()` drains its input until the end of file.
+  #[test]
+  fn relay_drains_until_end_of_file() {
+    let (reader, mut writer) = pipe().unwrap();
+
+    let () = writer.write_all(b"hello").unwrap();
+    let () = drop(writer);
+
+    assert!(relay(OwnedFd::from(reader)).is_ok());
   }
 }
