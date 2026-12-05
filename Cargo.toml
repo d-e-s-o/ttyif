@@ -18,6 +18,13 @@ codegen-units = 1
 incremental = false
 panic = "abort"
 
+[dependencies]
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
+libc = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
+
 [lints.rust]
 deprecated_safe = "warn"
 future_incompatible = "warn"
