@@ -1,10 +1,24 @@
 [package]
 name = "ttyif"
-version = "0.0.0"
+version = "0.1.0"
 authors = ["Daniel Mueller <deso@posteo.net>"]
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/d-e-s-o/ttyif.git"
+categories = [
+  "api-bindings",
+  "command-line-utilities",
+  "os::unix-apis",
+  "text-processing",
+]
+keywords = [
+  "cli",
+  "pipe",
+  "pty",
+  "terminal",
+  "unbuffer",
+]
+
 description = """
 Run a command on a pseudo-terminal iff its own standard output is a terminal.
 """
